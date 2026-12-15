@@ -170,6 +170,7 @@ export function canAccessForm(
   userId: string | null | undefined,
   form: {
     userId: string;
+    ownerIds?: string[] | null;
     isPrivate?: boolean | null;
     allowedUsers?: string[] | null;
     allowedSectors?: string[] | null;
@@ -184,8 +185,9 @@ export function canAccessForm(
   // Se é sudo ou admin de formulários, sempre tem acesso
   if (roleConfig.sudo || roleConfig.can_create_form) return true;
 
-  // Se é o criador do formulário, sempre tem acesso
+  // Se é o criador ou responsável do formulário, sempre tem acesso
   if (form.userId === userId) return true;
+  if (form.ownerIds?.includes(userId)) return true;
 
   // Se o formulário está explicitamente visível nas configs
   if (roleConfig.visible_forms?.includes(formId)) return true;

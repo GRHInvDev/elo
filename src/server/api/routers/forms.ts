@@ -5,7 +5,7 @@ import type { Field } from "@/lib/form-types"
 import { type InputJsonValue } from "@prisma/client/runtime/library";
 import type { RolesConfig } from "@/types/role-config";
 import { getEffectiveRoleConfig } from "@/lib/effective-role-config";
-import { canEditForm } from "@/lib/access-control";
+import { canAccessForm, canEditForm } from "@/lib/access-control";
 
 
 
@@ -44,6 +44,9 @@ export const formsRouter = createTRPCRouter({
             if (input.isPrivate) {
                 // Buscar todos os usuários que devem ter acesso
                 const usersToUpdate = new Set<string>();
+
+                // Responsáveis nunca podem ser ocultados
+                cleanOwnerIds.forEach(ownerId => usersToUpdate.add(ownerId));
 
                 // Adicionar usuários específicos
                 input.allowedUsers.forEach(userId => usersToUpdate.add(userId));
@@ -208,19 +211,24 @@ export const formsRouter = createTRPCRouter({
                     // Mesma lógica da criação para formulários privados
                     const usersToUpdate = new Set<string>();
 
-                    // Adicionar o criador do formulário (sempre tem acesso)
+                    // Quem salva, o criador e os responsáveis (ownerIds) nunca podem ser ocultados:
+                    // sem isso, um responsável que não está em allowedUsers perdia o acesso (404)
+                    // quando outra pessoa salvava o formulário.
                     usersToUpdate.add(ctx.auth.userId);
+                    usersToUpdate.add(existingForm.userId);
+                    const effectiveOwnerIds = cleanOwnerIds ?? existingForm.ownerIds ?? [];
+                    effectiveOwnerIds.forEach(ownerId => usersToUpdate.add(ownerId));
 
-                    // Adicionar usuários específicos se fornecidos
-                    if (input.allowedUsers && input.allowedUsers.length > 0) {
-                        input.allowedUsers.forEach(userId => usersToUpdate.add(userId));
-                    }
+                    // Usuários e setores efetivos (os enviados ou, se omitidos, os já gravados)
+                    const effectiveAllowedUsers = cleanAllowedUsers ?? existingForm.allowedUsers ?? [];
+                    const effectiveAllowedSectors = cleanAllowedSectors ?? existingForm.allowedSectors ?? [];
+                    effectiveAllowedUsers.forEach(userId => usersToUpdate.add(userId));
 
-                    // Adicionar usuários dos setores permitidos se fornecidos
-                    if (input.allowedSectors && input.allowedSectors.length > 0) {
+                    // Adicionar usuários dos setores permitidos
+                    if (effectiveAllowedSectors.length > 0) {
                         const usersFromSectors = await ctx.db.user.findMany({
                             where: {
-                                setor: { in: input.allowedSectors }
+                                setor: { in: effectiveAllowedSectors }
                             },
                             select: { id: true }
                         });
@@ -415,6 +423,9 @@ export const formsRouter = createTRPCRouter({
                     createdAt: true,
                     updatedAt: true,
                     userId: true,
+                    ownerIds: true,
+                    allowedUsers: true,
+                    allowedSectors: true,
                     user: {
                         select: {
                             id: true,
@@ -433,9 +444,14 @@ export const formsRouter = createTRPCRouter({
                     return false;
                 }
 
-                // Se é o criador do formulário ou administrador global, sempre pode ver
-                if (form.userId === currentUser.id || isSuperAdmin) {
+                // Se é o criador do formulário, responsável ou administrador global, sempre pode ver
+                if (form.userId === currentUser.id || form.ownerIds.includes(currentUser.id) || isSuperAdmin) {
                     return true;
+                }
+
+                // Mesma regra da página de detalhe (evita listar o que dá 404/redirect ao abrir)
+                if (!canAccessForm(roleConfig, form.id, currentUser.id, form, currentUser.setor)) {
+                    return false;
                 }
 
                 // Se o usuário tem formulários específicos bloqueados
