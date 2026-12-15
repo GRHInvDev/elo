@@ -64,6 +64,9 @@ export function FieldEditor({ field, onChange }: FieldEditorProps) {
             id="name"
             value={field.name}
             onChange={(e) => updateField({ name: e.target.value })}
+            onBlur={() => {
+              if (!field.name.trim()) updateField({ name: `field_${field.id.slice(0, 8)}` })
+            }}
             placeholder="nome_do_campo"
           />
         </div>

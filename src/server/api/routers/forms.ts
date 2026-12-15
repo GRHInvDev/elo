@@ -1,7 +1,7 @@
 import { createTRPCRouter, protectedProcedure } from "../trpc";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import type { Field } from "@/lib/form-types"
+import { normalizeFields, type Field } from "@/lib/form-types"
 import { type InputJsonValue } from "@prisma/client/runtime/library";
 import type { RolesConfig } from "@/types/role-config";
 import { getEffectiveRoleConfig } from "@/lib/effective-role-config";
@@ -30,7 +30,7 @@ export const formsRouter = createTRPCRouter({
                 data: {
                     title: input.title,
                     description: input.description,
-                    fields: input.fields as unknown as InputJsonValue[],
+                    fields: normalizeFields(input.fields) as unknown as InputJsonValue[],
                     userId: ctx.auth.userId,
                     isPrivate: input.isPrivate,
                     allowedUsers: cleanAllowedUsers,
@@ -190,7 +190,7 @@ export const formsRouter = createTRPCRouter({
                 data: {
                     title: input.title,
                     description: input.description,
-                    fields: input.fields as unknown as InputJsonValue[],
+                    fields: normalizeFields(input.fields) as unknown as InputJsonValue[],
                     // Não alterar userId - o criador do formulário não deve mudar
                     ...(input.isPrivate !== undefined ? { isPrivate: input.isPrivate } : {}),
                     ...(cleanAllowedUsers !== undefined ? { allowedUsers: cleanAllowedUsers } : {}),
@@ -410,7 +410,6 @@ export const formsRouter = createTRPCRouter({
             }
 
             const roleConfig = getEffectiveRoleConfig(currentUser);
-            const isSuperAdmin = (roleConfig?.sudo ?? false) || (roleConfig?.admin_pages?.includes("/admin") ?? false);
 
             const allForms = await ctx.db.form.findMany({
                 select: {
@@ -438,33 +437,23 @@ export const formsRouter = createTRPCRouter({
                 }
             });
 
+            // Regra única de visibilidade (canAccessForm): a mesma usada por getById e pelas páginas,
+            // então tudo que é listado abre, e o que está oculto/sem permissão não aparece.
             return allForms.filter(form => {
-                // TOTEMs não podem ver nenhum formulário
-                if (roleConfig?.isTotem) {
-                    return false;
-                }
-
-                // Se é o criador do formulário, responsável ou administrador global, sempre pode ver
-                if (form.userId === currentUser.id || form.ownerIds.includes(currentUser.id) || isSuperAdmin) {
-                    return true;
-                }
-
-                // Mesma regra da página de detalhe (evita listar o que dá 404/redirect ao abrir)
                 if (!canAccessForm(roleConfig, form.id, currentUser.id, form, currentUser.setor)) {
                     return false;
                 }
 
-                // Se o usuário tem formulários específicos bloqueados
-                if (roleConfig?.hidden_forms?.includes(form.id)) {
-                    return false;
+                // Criador e responsáveis sempre veem o seu formulário
+                if (form.userId === currentUser.id || form.ownerIds.includes(currentUser.id)) {
+                    return true;
                 }
 
-                // Se o usuário tem uma lista específica de formulários permitidos
+                // Se o usuário tem uma lista específica de formulários permitidos (whitelist), só ela é listada
                 if (roleConfig?.visible_forms && roleConfig.visible_forms.length > 0) {
                     return roleConfig.visible_forms.includes(form.id);
                 }
 
-                // Por padrão, todos podem ver todos os formulários (exceto os bloqueados)
                 return true;
             });
         }),
@@ -514,41 +503,15 @@ export const formsRouter = createTRPCRouter({
 
             if (!form) return null;
 
-            const userId = ctx.auth.userId;
-            const allowedUsersList = form.allowedUsers ?? [];
-            const allowedSectorsList = form.allowedSectors ?? [];
-            const ownerIdsList = form.ownerIds ?? [];
+            // Mesma regra única de visibilidade da listagem e das páginas (canAccessForm)
+            const user = await ctx.db.user.findUnique({
+                where: { id: ctx.auth.userId },
+                select: { setor: true, role_config: true, is_active: true }
+            });
+            const roleConfig = getEffectiveRoleConfig(user);
 
-            // Enforce visibility rules
-            if (form.isPrivate) {
-                if (form.userId !== userId && !ownerIdsList.includes(userId)) {
-                    // Check specific access
-                    if (!allowedUsersList.includes(userId)) {
-                        // Check sector access (desativado = role efetivo TOTEM)
-                        const user = await ctx.db.user.findUnique({
-                            where: { id: userId },
-                            select: { setor: true, role_config: true, is_active: true }
-                        });
-
-                        const roleConfig = getEffectiveRoleConfig(user);
-                        const isHidden = roleConfig?.hidden_forms?.includes(form.id) ?? false;
-                        const isVisible = roleConfig?.visible_forms?.includes(form.id) ?? false;
-
-                        if (!isVisible && isHidden) return null;
-
-                        // Se não tem acesso explícito
-                        if (!user?.role_config && !allowedSectorsList.includes(user?.setor ?? "")) {
-                            const canView =
-                                (roleConfig?.visible_forms?.includes(form.id) ?? false) ||
-                                (!(roleConfig?.hidden_forms?.includes(form.id) ?? false) && !(roleConfig?.isTotem ?? false) &&
-                                    (allowedSectorsList.includes(user?.setor ?? "") || allowedUsersList.includes(userId)));
-
-                            if (!canView && !(roleConfig?.sudo ?? false) && !(roleConfig?.can_create_form ?? false)) { // Admins podem ver
-                                return null;
-                            }
-                        }
-                    }
-                }
+            if (!canAccessForm(roleConfig, form.id, ctx.auth.userId, form, user?.setor)) {
+                return null;
             }
 
             return form;

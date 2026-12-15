@@ -1,6 +1,6 @@
 {
   "name": "elo",
-  "version": "1.59.4",
+  "version": "1.61.0",
   "private": true,
   "type": "module",
   "scripts": {

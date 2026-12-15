@@ -182,3 +182,19 @@ export function createDefaultField(type: FieldType): Field {
   }
 }
 
+/**
+ * Garante que todo campo tenha `name` único e não vazio.
+ * O `name` é a chave usada pelo react-hook-form e nas respostas; um valor vazio
+ * (ex.: limpar o "Nome (ID)" no editor) quebra a renderização do formulário inteiro.
+ */
+export function normalizeFields<T extends { id: string; name?: string | null }>(fields: T[]): T[] {
+  const used = new Set<string>()
+  return fields.map((field) => {
+    const base = (field.name ?? "").trim() || `field_${field.id.slice(0, 8)}`
+    let name = base
+    let n = 2
+    while (used.has(name)) name = `${base}_${n++}`
+    used.add(name)
+    return name === field.name ? field : { ...field, name }
+  })
+}

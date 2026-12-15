@@ -26,7 +26,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Check, ChevronsUpDown } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { matchesSearch } from "@/lib/search-utils"
-import type { Field } from "@/lib/form-types"
+import { normalizeFields, type Field } from "@/lib/form-types"
 import { PhoneInput } from "@/components/forms/phone-input"
 import { createPhoneFieldSchema } from "@/lib/form-schema"
 
@@ -40,11 +40,12 @@ interface CreateManualResponseDialogProps {
 
 export function CreateManualResponseDialog({
     formId,
-    formFields,
+    formFields: rawFormFields,
     open,
     onOpenChange,
     onSuccess,
 }: CreateManualResponseDialogProps) {
+    const formFields = useMemo(() => normalizeFields(rawFormFields), [rawFormFields])
     const { toast } = useToast()
     const [selectedUserId, setSelectedUserId] = useState<string | null>(null)
     const [userSearchOpen, setUserSearchOpen] = useState(false)
