@@ -1,7 +1,7 @@
 "use client"
 
-import { useState } from "react"
-import type { Field } from "@/lib/form-types"
+import { useState, useMemo } from "react"
+import { normalizeFields, type Field } from "@/lib/form-types"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -30,7 +30,8 @@ interface FormPreviewProps {
 // Tipo para representar os valores do formulário
 type FormValues = Record<string, string | number | boolean | string[] | File | FileList | null>
 
-export function FormPreview({ title, fields, readOnly = false, showTitle }: FormPreviewProps) {
+export function FormPreview({ title, fields: rawFields, readOnly = false, showTitle }: FormPreviewProps) {
+  const fields = useMemo(() => normalizeFields(rawFields), [rawFields])
   const [formData, setFormData] = useState<FormValues>({})
   const shouldShowTitle = showTitle ?? !readOnly
 

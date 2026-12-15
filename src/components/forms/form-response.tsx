@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useCallback } from "react"
+import { useState, useEffect, useCallback, useMemo } from "react"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
@@ -22,7 +22,7 @@ import { CheckCircle2, Send, Lock, RefreshCw, FileText, Loader2 } from "lucide-r
 // Email de criação de solicitação agora é enviado no router (form-response.ts)
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
-import type { Field } from "@/lib/form-types"
+import { normalizeFields, type Field } from "@/lib/form-types"
 import { useDataUpload } from "@/hooks/use-data-upload"
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -76,12 +76,13 @@ interface FormResponseComponentProps {
 
 export function FormResponseComponent({
   formId,
-  fields,
+  fields: rawFields,
   existingResponse,
   isEditing = false,
   onSubmit: customOnSubmit,
   isSubmitting: customIsSubmitting,
 }: FormResponseComponentProps) {
+  const fields = useMemo(() => normalizeFields(rawFields), [rawFields])
   const [isSubmitted, setIsSubmitted] = useState(false)
   const [createdInfo, setCreatedInfo] = useState<{ id: string; number?: number | null } | null>(null)
   /** Incrementado ao limpar o formulário para remontar Select/arquivo (defaultValue não segue reset). */

@@ -149,18 +149,22 @@ export function canViewEmotionRuler(roleConfig: RolesConfig | null): boolean {
 }
 
 /**
- * Verifica se o usuário pode acessar um formulário específico
- * 
- * Um usuário pode acessar um formulário se:
- * 1. É o criador do formulário
- * 2. O formulário não é privado (todos podem ver, exceto TOTEMs)
- * 3. O formulário é privado mas o usuário está em allowedUsers ou allowedSectors
- * 4. O formulário não está na lista de hidden_forms do usuário
- * 
- * @param roleConfig - Configuração de roles do usuário
+ * FONTE ÚNICA DA REGRA DE VISIBILIDADE DE FORMULÁRIOS.
+ * Usada pela listagem, pelo `getById` e pelas páginas (/forms/[id], respond, responses).
+ *
+ * Ordem de decisão (a primeira que casar vale):
+ * 1. Sem roleConfig/usuário, ou TOTEM            -> NEGA
+ * 2. Criador ou responsável (ownerIds)           -> LIBERA (nunca é ocultado)
+ * 3. Está em visible_forms do usuário            -> LIBERA
+ * 4. Está em hidden_forms do usuário             -> NEGA (vale inclusive para sudo/admin)
+ * 5. sudo ou can_create_form                     -> LIBERA
+ * 6. Formulário privado                          -> só se estiver em allowedUsers ou allowedSectors
+ * 7. Formulário público                          -> LIBERA
+ *
+ * @param roleConfig - Configuração de roles do usuário (use getEffectiveRoleConfig no servidor)
  * @param formId - ID do formulário
  * @param userId - ID do usuário
- * @param form - Dados do formulário (userId, isPrivate, allowedUsers, allowedSectors)
+ * @param form - Dados do formulário (userId, ownerIds, isPrivate, allowedUsers, allowedSectors)
  * @param userSetor - Setor do usuário (opcional)
  * @returns true se o usuário pode acessar o formulário
  */
@@ -179,38 +183,30 @@ export function canAccessForm(
 ): boolean {
   if (!roleConfig || !userId) return false;
 
-  // TOTEMs não podem acessar
+  // 1. TOTEMs não podem acessar
   if (roleConfig.isTotem) return false;
 
-  // Se é sudo ou admin de formulários, sempre tem acesso
-  if (roleConfig.sudo || roleConfig.can_create_form) return true;
-
-  // Se é o criador ou responsável do formulário, sempre tem acesso
+  // 2. Criador ou responsável: sempre tem acesso
   if (form.userId === userId) return true;
   if (form.ownerIds?.includes(userId)) return true;
 
-  // Se o formulário está explicitamente visível nas configs
+  // 3. Explicitamente visível para o usuário
   if (roleConfig.visible_forms?.includes(formId)) return true;
 
-  // Se o formulário é privado, verificar permissões específicas
-  if (form.isPrivate) {
-    // Verificar se o formulário está na lista de ocultos
-    if (roleConfig.hidden_forms?.includes(formId)) return false;
-
-    // Verificar se o usuário está na lista de usuários permitidos
-    const isAllowedUser = form.allowedUsers?.includes(userId) ?? false;
-
-    // Verificar se o usuário está em um setor permitido
-    const isAllowedSector = form.allowedSectors?.includes(userSetor ?? "") ?? false;
-
-    // Se não tem acesso nem por usuário nem por setor, não pode acessar
-    if (!isAllowedUser && !isAllowedSector) return false;
-  }
-
-  // Se o formulário não é privado (público), verificar se está oculto
+  // 4. Explicitamente oculto para o usuário (vale também para sudo/admin)
   if (roleConfig.hidden_forms?.includes(formId)) return false;
 
-  // Se passou por todas as verificações, pode acessar
+  // 5. Admin de formulários
+  if (roleConfig.sudo || roleConfig.can_create_form) return true;
+
+  // 6. Privado: precisa estar na lista de usuários ou de setores permitidos
+  if (form.isPrivate) {
+    const isAllowedUser = form.allowedUsers?.includes(userId) ?? false;
+    const isAllowedSector = form.allowedSectors?.includes(userSetor ?? "") ?? false;
+    return isAllowedUser || isAllowedSector;
+  }
+
+  // 7. Público
   return true;
 }
 
