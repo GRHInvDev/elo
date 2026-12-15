@@ -42,6 +42,7 @@ export default async function FormPage({ params }: FormPageProps) {
     userData.id,
     {
       userId: form.userId,
+      ownerIds: form.ownerIds,
       isPrivate: form.isPrivate,
       allowedUsers: form.allowedUsers,
       allowedSectors: form.allowedSectors,
