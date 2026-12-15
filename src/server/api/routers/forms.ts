@@ -5,7 +5,7 @@ import type { Field } from "@/lib/form-types"
 import { type InputJsonValue } from "@prisma/client/runtime/library";
 import type { RolesConfig } from "@/types/role-config";
 import { getEffectiveRoleConfig } from "@/lib/effective-role-config";
-import { canEditForm } from "@/lib/access-control";
+import { canAccessForm, canEditForm } from "@/lib/access-control";
 
 
 
@@ -415,6 +415,9 @@ export const formsRouter = createTRPCRouter({
                     createdAt: true,
                     updatedAt: true,
                     userId: true,
+                    ownerIds: true,
+                    allowedUsers: true,
+                    allowedSectors: true,
                     user: {
                         select: {
                             id: true,
@@ -433,9 +436,14 @@ export const formsRouter = createTRPCRouter({
                     return false;
                 }
 
-                // Se é o criador do formulário ou administrador global, sempre pode ver
-                if (form.userId === currentUser.id || isSuperAdmin) {
+                // Se é o criador do formulário, responsável ou administrador global, sempre pode ver
+                if (form.userId === currentUser.id || form.ownerIds.includes(currentUser.id) || isSuperAdmin) {
                     return true;
+                }
+
+                // Formulários privados: mesma regra da página de detalhe (evita listar o que dá 404/redirect ao abrir)
+                if (!canAccessForm(roleConfig, form.id, currentUser.id, form, currentUser.setor)) {
+                    return false;
                 }
 
                 // Se o usuário tem formulários específicos bloqueados
