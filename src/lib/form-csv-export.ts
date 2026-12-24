@@ -1,5 +1,31 @@
-import type { Field } from "@/lib/form-types"
+import type { Field, FieldOption } from "@/lib/form-types"
 import { formatBrazilianPhone, parsePhoneFieldValue } from "@/lib/phone-validation"
+
+function toOptionKey(value: unknown): string {
+  if (typeof value === "string") return value.trim()
+  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") {
+    return String(value).trim()
+  }
+  return ""
+}
+
+/** Label da opção de um combobox, ou undefined quando o valor não corresponde a nenhuma opção. */
+export function getComboboxOptionLabel(options: FieldOption[], value: unknown): string | undefined {
+  const key = toOptionKey(value)
+  if (!key) return undefined
+  return options.find((o) => o.value.trim() === key || o.label.trim() === key)?.label
+}
+
+/** Lê seleções múltiplas gravadas como texto JSON (ex.: `["a","b"]`); null se não for esse o caso. */
+export function parseStringifiedArray(value: unknown): unknown[] | null {
+  if (typeof value !== "string" || !value.startsWith("[") || !value.endsWith("]")) return null
+  try {
+    const parsed = JSON.parse(value) as unknown
+    return Array.isArray(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
 
 /** Formata valor de resposta para célula de CSV/planilha, traduzindo opções e booleanos conforme o campo. */
 export function formatSpreadsheetCell(value: unknown, field?: Field): string {
@@ -20,34 +46,12 @@ export function formatSpreadsheetCell(value: unknown, field?: Field): string {
 
     if (field.type === "combobox") {
       const options = field.options ?? []
-      const getLabelForValue = (val: unknown): string => {
-        if (val === null || val === undefined) return ""
-        const strVal =
-          typeof val === "string"
-            ? val.trim()
-            : typeof val === "number" || typeof val === "boolean" || typeof val === "bigint"
-              ? String(val).trim()
-              : ""
-        if (!strVal) return ""
-        const opt = options.find(
-          (o) => o.value.trim() === strVal || o.label.trim() === strVal,
-        )
-        return opt ? opt.label : strVal
-      }
+      const getLabelForValue = (val: unknown): string =>
+        getComboboxOptionLabel(options, val) ?? toOptionKey(val)
 
-      if (Array.isArray(value)) {
-        return value.map((v: unknown) => getLabelForValue(v)).filter(Boolean).join("; ")
-      }
-
-      if (typeof value === "string" && value.startsWith("[") && value.endsWith("]")) {
-        try {
-          const parsed = JSON.parse(value) as unknown
-          if (Array.isArray(parsed)) {
-            return parsed.map((v: unknown) => getLabelForValue(v)).filter(Boolean).join("; ")
-          }
-        } catch {
-          // ignora
-        }
+      const list = Array.isArray(value) ? (value as unknown[]) : parseStringifiedArray(value)
+      if (list) {
+        return list.map(getLabelForValue).filter(Boolean).join("; ")
       }
 
       return getLabelForValue(value)

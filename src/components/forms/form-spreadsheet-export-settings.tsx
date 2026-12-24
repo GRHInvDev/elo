@@ -10,20 +10,20 @@ interface FormSpreadsheetExportSettingsProps {
 }
 
 /**
- * Habilita o botão de exportação CSV na página de respostas (apenas para criador e responsáveis).
+ * Habilita a exportação dos chamados em planilha (XLSX) ou JSON (apenas para criador e responsáveis).
  */
 export function FormSpreadsheetExportSettings({ enabled, onEnabledChange }: FormSpreadsheetExportSettingsProps) {
   return (
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
-          Exportação em planilha
+          Exportação de chamados
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-3">
         <p className="text-sm text-muted-foreground">
-          Quando ativado, criador e responsáveis podem baixar um arquivo CSV com as respostas, escolhendo o período e
-          quais campos do formulário incluir.
+          Quando ativado, criador e responsáveis podem baixar os chamados em planilha (XLSX) ou JSON, escolhendo o
+          período e quais campos do formulário incluir.
         </p>
         <div className="flex items-center space-x-2">
           <Checkbox
@@ -32,7 +32,7 @@ export function FormSpreadsheetExportSettings({ enabled, onEnabledChange }: Form
             onCheckedChange={(checked) => onEnabledChange(checked === true)}
           />
           <Label htmlFor="spreadsheetExport" className="font-medium">
-            Permitir exportação CSV na tela de respostas
+            Permitir exportar os chamados em planilha (XLSX) e JSON
           </Label>
         </div>
       </CardContent>

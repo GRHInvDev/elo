@@ -5,19 +5,31 @@ import { TRPCError } from "@trpc/server"
 import { sendEmail } from "@/lib/mail/email-utils"
 import { mockEmailSituacaoFormulario, mockEmailRespostaFormulario, mockEmailChatMensagemFormulario, mockEmailTagFormulario } from "@/lib/mail/html-mock"
 import { formatFormResponseNumber } from "@/lib/utils/form-response-number"
-import type { Field } from "@/lib/form-types"
+import { normalizeFields, type Field } from "@/lib/form-types"
 import { formatSpreadsheetCell } from "@/lib/form-csv-export"
 import { buildXlsxBase64FromRows, sanitizeXlsxFilename } from "@/lib/form-xlsx-export"
+import {
+  decodeTicketExportCursor,
+  encodeTicketExportCursor,
+  EXPORT_STATUS_LABELS,
+  extractAssignedTo,
+  getExportUserName,
+  toTicketJson,
+  type TicketJson,
+} from "@/lib/form-json-export"
 import type { FormResponseAttendant } from "@/types/form-responses"
 
 const MAX_SPREADSHEET_EXPORT_ROWS = 8_000
 
-function extractAssignedTo(responses: unknown): FormResponseAttendant | null {
-  if (!Array.isArray(responses) || responses.length === 0) return null
-  const first = responses[0] as Record<string, unknown> | undefined
-  if (!first || typeof first !== "object" || !first._assignedTo) return null
-  return first._assignedTo as unknown as FormResponseAttendant
-}
+/** Chamados por página na exportação JSON; a resposta precisa caber em 4,5 MB (limite da Vercel). */
+const JSON_EXPORT_PAGE_SIZE = 100
+
+const formExportInput = z.object({
+  formId: z.string(),
+  fieldIds: z.array(z.string()).min(1, "Selecione ao menos um campo do formulário"),
+  startDate: z.date().optional(),
+  endDate: z.date().optional(),
+})
 
 /**
  * Campos de usuário que podem trafegar para o cliente.
@@ -50,6 +62,80 @@ const STATUS_LABELS: Record<string, string> = {
   NOT_STARTED: "Não Iniciado",
   IN_PROGRESS: "Em Andamento",
   COMPLETED: "Finalizado",
+}
+
+/**
+ * Regras comuns a toda exportação de chamados: o formulário precisa existir e ter
+ * `spreadsheetExportEnabled`, o usuário precisa ser criador ou responsável, e os
+ * campos pedidos precisam ser do formulário. O `where` já vem preso ao formulário.
+ */
+async function resolveFormExport(
+  db: PrismaClient,
+  userId: string,
+  input: z.infer<typeof formExportInput>,
+) {
+  const form = await db.form.findUnique({
+    where: { id: input.formId },
+    select: {
+      userId: true,
+      ownerIds: true,
+      title: true,
+      fields: true,
+      spreadsheetExportEnabled: true,
+    },
+  })
+
+  if (!form) {
+    throw new TRPCError({
+      code: "NOT_FOUND",
+      message: "Formulário não encontrado",
+    })
+  }
+
+  if (!form.spreadsheetExportEnabled) {
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: "A exportação em planilha não está habilitada para este formulário",
+    })
+  }
+
+  const isOwner = form.userId === userId || form.ownerIds.includes(userId)
+  if (!isOwner) {
+    throw new TRPCError({
+      code: "FORBIDDEN",
+      message: "Apenas responsáveis pelo formulário podem exportar as respostas",
+    })
+  }
+
+  const fields = form.fields as unknown as Field[]
+  const selectedFields = input.fieldIds
+    .map((id) => fields.find((f) => f.id === id))
+    .filter((f): f is Field => Boolean(f))
+
+  if (selectedFields.length !== input.fieldIds.length) {
+    throw new TRPCError({
+      code: "BAD_REQUEST",
+      message: "Um ou mais campos selecionados não pertencem a este formulário",
+    })
+  }
+
+  const where: Prisma.FormResponseWhereInput = {
+    formId: input.formId,
+  }
+
+  if (input.startDate ?? input.endDate) {
+    where.createdAt = {}
+    if (input.startDate) {
+      where.createdAt.gte = input.startDate
+    }
+    if (input.endDate) {
+      const endDate = new Date(input.endDate)
+      endDate.setHours(23, 59, 59, 999)
+      where.createdAt.lte = endDate
+    }
+  }
+
+  return { form, fields, selectedFields, where }
 }
 
 interface DispatchTicketEventParams {
@@ -615,77 +701,9 @@ export const formResponseRouter = createTRPCRouter({
    * o formulário precisa ter `spreadsheetExportEnabled`.
    */
   exportSpreadsheetXlsx: protectedProcedure
-    .input(
-      z.object({
-        formId: z.string(),
-        fieldIds: z.array(z.string()).min(1, "Selecione ao menos um campo do formulário"),
-        startDate: z.date().optional(),
-        endDate: z.date().optional(),
-      }),
-    )
+    .input(formExportInput)
     .mutation(async ({ ctx, input }) => {
-      const currentUserId = ctx.auth.userId
-
-      const form = await ctx.db.form.findUnique({
-        where: { id: input.formId },
-        select: {
-          userId: true,
-          ownerIds: true,
-          title: true,
-          fields: true,
-          spreadsheetExportEnabled: true,
-        },
-      })
-
-      if (!form) {
-        throw new TRPCError({
-          code: "NOT_FOUND",
-          message: "Formulário não encontrado",
-        })
-      }
-
-      if (!form.spreadsheetExportEnabled) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "A exportação em planilha não está habilitada para este formulário",
-        })
-      }
-
-      const isOwner = form.userId === currentUserId || form.ownerIds.includes(currentUserId)
-      if (!isOwner) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "Apenas responsáveis pelo formulário podem exportar as respostas",
-        })
-      }
-
-      const fields = form.fields as unknown as Field[]
-      const selectedFields = input.fieldIds
-        .map((id) => fields.find((f) => f.id === id))
-        .filter((f): f is Field => Boolean(f))
-
-      if (selectedFields.length !== input.fieldIds.length) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "Um ou mais campos selecionados não pertencem a este formulário",
-        })
-      }
-
-      const where: Prisma.FormResponseWhereInput = {
-        formId: input.formId,
-      }
-
-      if (input.startDate ?? input.endDate) {
-        where.createdAt = {}
-        if (input.startDate) {
-          where.createdAt.gte = input.startDate
-        }
-        if (input.endDate) {
-          const endDate = new Date(input.endDate)
-          endDate.setHours(23, 59, 59, 999)
-          where.createdAt.lte = endDate
-        }
-      }
+      const { form, selectedFields, where } = await resolveFormExport(ctx.db, ctx.auth.userId, input)
 
       const rows = await ctx.db.formResponse.findMany({
         where,
@@ -707,19 +725,13 @@ export const formResponseRouter = createTRPCRouter({
       const fieldHeaders = selectedFields.map((f) => f.label.replace(/\r?\n/g, " "))
       const headers = [...staticHeaders, ...fieldHeaders]
 
-      const statusPt: Record<string, string> = {
-        NOT_STARTED: "Não iniciado",
-        IN_PROGRESS: "Em andamento",
-        COMPLETED: "Concluído",
-      }
-
       const bodyRows: string[][] = rows.map((r) => {
         const data = (r.responses[0] as Record<string, unknown> | undefined) ?? {}
-        const displayName = [r.user.firstName, r.user.lastName].filter(Boolean).join(" ").trim() || r.user.email
+        const displayName = getExportUserName(r.user)
         const staticCells = [
           r.number != null ? String(r.number) : "",
           r.createdAt.toISOString(),
-          statusPt[r.status] ?? r.status,
+          EXPORT_STATUS_LABELS[r.status],
           displayName,
           r.user.email,
           r.user.setor ?? "",
@@ -743,70 +755,9 @@ export const formResponseRouter = createTRPCRouter({
    * Colunas: Respondente, E-mail, Setor, Total de envios, Número, Data envio, Status + campos selecionados.
    */
   exportByUserXlsx: protectedProcedure
-    .input(
-      z.object({
-        formId: z.string(),
-        fieldIds: z.array(z.string()).min(1, "Selecione ao menos um campo do formulário"),
-        startDate: z.date().optional(),
-        endDate: z.date().optional(),
-      }),
-    )
+    .input(formExportInput)
     .mutation(async ({ ctx, input }) => {
-      const currentUserId = ctx.auth.userId
-
-      const form = await ctx.db.form.findUnique({
-        where: { id: input.formId },
-        select: {
-          userId: true,
-          ownerIds: true,
-          title: true,
-          fields: true,
-          spreadsheetExportEnabled: true,
-        },
-      })
-
-      if (!form) {
-        throw new TRPCError({ code: "NOT_FOUND", message: "Formulário não encontrado" })
-      }
-
-      if (!form.spreadsheetExportEnabled) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "A exportação em planilha não está habilitada para este formulário",
-        })
-      }
-
-      const isOwner = form.userId === currentUserId || form.ownerIds.includes(currentUserId)
-      if (!isOwner) {
-        throw new TRPCError({
-          code: "FORBIDDEN",
-          message: "Apenas responsáveis pelo formulário podem exportar as respostas",
-        })
-      }
-
-      const fields = form.fields as unknown as Field[]
-      const selectedFields = input.fieldIds
-        .map((id) => fields.find((f) => f.id === id))
-        .filter((f): f is Field => Boolean(f))
-
-      if (selectedFields.length !== input.fieldIds.length) {
-        throw new TRPCError({
-          code: "BAD_REQUEST",
-          message: "Um ou mais campos selecionados não pertencem a este formulário",
-        })
-      }
-
-      const where: Prisma.FormResponseWhereInput = { formId: input.formId }
-
-      if (input.startDate ?? input.endDate) {
-        where.createdAt = {}
-        if (input.startDate) where.createdAt.gte = input.startDate
-        if (input.endDate) {
-          const endDate = new Date(input.endDate)
-          endDate.setHours(23, 59, 59, 999)
-          where.createdAt.lte = endDate
-        }
-      }
+      const { form, selectedFields, where } = await resolveFormExport(ctx.db, ctx.auth.userId, input)
 
       const rows = await ctx.db.formResponse.findMany({
         where,
@@ -839,15 +790,9 @@ export const formResponseRouter = createTRPCRouter({
       const fieldHeaders = selectedFields.map((f) => f.label.replace(/\r?\n/g, " "))
       const headers = [...staticHeaders, ...fieldHeaders]
 
-      const statusPt: Record<string, string> = {
-        NOT_STARTED: "Não iniciado",
-        IN_PROGRESS: "Em andamento",
-        COMPLETED: "Concluído",
-      }
-
       const bodyRows: string[][] = rows.map((r) => {
         const data = (r.responses[0] as Record<string, unknown> | undefined) ?? {}
-        const displayName = [r.user.firstName, r.user.lastName].filter(Boolean).join(" ").trim() || r.user.email
+        const displayName = getExportUserName(r.user)
         const staticCells = [
           displayName,
           r.user.email,
@@ -855,7 +800,7 @@ export const formResponseRouter = createTRPCRouter({
           String(userCounts.get(r.userId) ?? 1),
           r.number != null ? String(r.number) : "",
           r.createdAt.toISOString(),
-          statusPt[r.status] ?? r.status,
+          EXPORT_STATUS_LABELS[r.status],
         ]
         const fieldCells = selectedFields.map((f) => formatSpreadsheetCell(data[f.name], f))
         return [...staticCells, ...fieldCells]
@@ -868,6 +813,101 @@ export const formResponseRouter = createTRPCRouter({
         filename: sanitizeXlsxFilename(`${form.title ?? "formulario"}-por-usuario`),
         truncated: rows.length >= MAX_SPREADSHEET_EXPORT_ROWS,
         rowCount: rows.length,
+      }
+    }),
+
+  /**
+   * Exporta uma página de chamados em JSON, do mais antigo para o mais novo. O
+   * cliente repete a chamada com `nextCursor` até vir null e junta as páginas.
+   */
+  exportJsonPage: protectedProcedure
+    .input(
+      formExportInput.extend({
+        includeChat: z.boolean().default(true),
+        cursor: z.string().optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }): Promise<{ items: TicketJson[]; nextCursor: string | null }> => {
+      const { fields, selectedFields, where } = await resolveFormExport(ctx.db, ctx.auth.userId, input)
+
+      // As respostas são gravadas com o `name` normalizado (ver FormResponseComponent).
+      const normalizedFields = normalizeFields(fields)
+      const exportFields = selectedFields.map((f) => normalizedFields[fields.indexOf(f)] ?? f)
+
+      const after = input.cursor ? decodeTicketExportCursor(input.cursor) : null
+      if (input.cursor && !after) {
+        throw new TRPCError({ code: "BAD_REQUEST", message: "Cursor de exportação inválido" })
+      }
+
+      const [rows, config] = await Promise.all([
+        ctx.db.formResponse.findMany({
+          where: after
+            ? {
+                AND: [
+                  where,
+                  {
+                    OR: [
+                      { createdAt: { gt: after.createdAt } },
+                      { createdAt: after.createdAt, id: { gt: after.id } },
+                    ],
+                  },
+                ],
+              }
+            : where,
+          select: {
+            id: true,
+            number: true,
+            status: true,
+            statusComment: true,
+            createdAt: true,
+            updatedAt: true,
+            tags: true,
+            responses: true,
+            user: { select: { firstName: true, lastName: true, email: true, setor: true } },
+          },
+          orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+          take: JSON_EXPORT_PAGE_SIZE + 1,
+        }),
+        ctx.db.globalConfig.findFirst({
+          where: { id: "default" },
+          select: { formResponseTags: true },
+        }),
+      ])
+
+      const page = rows.slice(0, JSON_EXPORT_PAGE_SIZE)
+      const last = page.at(-1)
+
+      const chatMessages = input.includeChat
+        ? await ctx.db.formResponseChat.findMany({
+            where: { formResponseId: { in: page.map((r) => r.id) } },
+            select: {
+              formResponseId: true,
+              message: true,
+              createdAt: true,
+              user: { select: { firstName: true, lastName: true, email: true } },
+            },
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+          })
+        : []
+      const chatByResponse = new Map<string, typeof chatMessages>()
+      for (const message of chatMessages) {
+        const messages = chatByResponse.get(message.formResponseId)
+        if (messages) messages.push(message)
+        else chatByResponse.set(message.formResponseId, [message])
+      }
+
+      const tags = (config?.formResponseTags as unknown as Array<{ id: string; nome: string }> | null) ?? []
+      const tagNames = new Map(tags.map((tag) => [tag.id, tag.nome]))
+
+      return {
+        items: page.map((r) =>
+          toTicketJson({
+            record: { ...r, chat: input.includeChat ? (chatByResponse.get(r.id) ?? []) : undefined },
+            fields: exportFields,
+            tagNames,
+          }),
+        ),
+        nextCursor: rows.length > page.length && last ? encodeTicketExportCursor(last) : null,
       }
     }),
 
