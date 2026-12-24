@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useMemo, useState } from "react"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -14,12 +14,63 @@ import {
 import { Label } from "@/components/ui/label"
 import { Checkbox } from "@/components/ui/checkbox"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { DateRangePicker } from "@/components/forms/date-range-picker"
 import { api } from "@/trpc/react"
-import { downloadBase64File, XLSX_MIME } from "@/lib/download-file"
+import { downloadBase64File, downloadTextFile, JSON_MIME, XLSX_MIME } from "@/lib/download-file"
+import { buildTicketsJsonFile, sanitizeJsonFilename } from "@/lib/form-json-export"
 import type { Field } from "@/lib/form-types"
 import { Download, Loader2 } from "lucide-react"
+import { useCollectTicketsJson } from "@/hooks/use-collect-tickets-json"
 import { useToast } from "@/hooks/use-toast"
+
+type ExportFormat = "xlsx" | "json"
+
+/** Campos de arquivo só entram no JSON, que leva o nome e o link de cada anexo. */
+function getExportableFields(fields: Field[], format: ExportFormat): Field[] {
+  return format === "json" ? fields : fields.filter((f) => f.type !== "file")
+}
+
+function getFieldIds(fields: Field[]): Set<string> {
+  return new Set(fields.map((f) => f.id))
+}
+
+interface ExportOptionProps {
+  id: string
+  label: string
+  description: string
+  checked: boolean
+  onCheckedChange: (checked: boolean) => void
+}
+
+function ExportOption({ id, label, description, checked, onCheckedChange }: ExportOptionProps) {
+  return (
+    <div className="flex items-start space-x-2.5 rounded-xl border border-border/70 bg-muted/30 p-3">
+      <Checkbox
+        id={id}
+        checked={checked}
+        onCheckedChange={(value) => onCheckedChange(value === true)}
+        aria-labelledby={`${id}-label`}
+        aria-describedby={`${id}-description`}
+        className="mt-0.5"
+      />
+      <Label htmlFor={id} className="grid cursor-pointer gap-1 leading-none">
+        <span id={`${id}-label`} className="text-xs font-semibold">
+          {label}
+        </span>
+        <span id={`${id}-description`} className="text-[11px] font-normal leading-normal text-muted-foreground">
+          {description}
+        </span>
+      </Label>
+    </div>
+  )
+}
 
 interface FormResponsesExportDialogProps {
   formId: string
@@ -32,21 +83,32 @@ export function FormResponsesExportDialog({ formId, formTitle, fields }: FormRes
   const [open, setOpen] = useState(false)
   const [startDate, setStartDate] = useState<Date | undefined>()
   const [endDate, setEndDate] = useState<Date | undefined>()
+  const [format, setFormat] = useState<ExportFormat>("xlsx")
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
-
   const [groupByUser, setGroupByUser] = useState(false)
+  const [includeChat, setIncludeChat] = useState(true)
 
-  const exportableFields = useMemo(
-    () => fields.filter((f) => f.type !== "file"),
-    [fields],
-  )
+  const { collect, cancel: cancelCollect, collectedCount, isCollecting } = useCollectTicketsJson()
 
-  useEffect(() => {
-    if (open) {
-      setSelectedIds(new Set(exportableFields.map((f) => f.id)))
+  const hasSpreadsheetFields = getExportableFields(fields, "xlsx").length > 0
+  const exportableFields = useMemo(() => getExportableFields(fields, format), [fields, format])
+
+  /** Cada formato aceita campos diferentes, então a troca recomeça com todos os do novo formato. */
+  const changeFormat = (nextFormat: ExportFormat) => {
+    setFormat(nextFormat)
+    setSelectedIds(getFieldIds(getExportableFields(fields, nextFormat)))
+  }
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (nextOpen) {
+      changeFormat(hasSpreadsheetFields ? "xlsx" : "json")
       setGroupByUser(false)
+      setIncludeChat(true)
+    } else {
+      cancelCollect()
     }
-  }, [open, exportableFields])
+    setOpen(nextOpen)
+  }
 
   const exportMutation = api.formResponse.exportSpreadsheetXlsx.useMutation({
     onSuccess: (data) => {
@@ -98,7 +160,7 @@ export function FormResponsesExportDialog({ formId, formTitle, fields }: FormRes
     },
   })
 
-  const isPending = exportMutation.isPending || exportByUserMutation.isPending
+  const isPending = exportMutation.isPending || exportByUserMutation.isPending || isCollecting
 
   const toggleField = (id: string, checked: boolean) => {
     setSelectedIds((prev) => {
@@ -109,8 +171,46 @@ export function FormResponsesExportDialog({ formId, formTitle, fields }: FormRes
     })
   }
 
-  const selectAll = () => setSelectedIds(new Set(exportableFields.map((f) => f.id)))
+  const selectAll = () => setSelectedIds(getFieldIds(exportableFields))
   const clearAll = () => setSelectedIds(new Set())
+
+  const exportJson = async () => {
+    try {
+      const tickets = await collect({
+        formId,
+        fieldIds: [...selectedIds],
+        startDate,
+        endDate,
+        includeChat,
+      })
+      if (!tickets) return
+
+      if (tickets.length === 0) {
+        toast({
+          title: "Nenhum chamado encontrado",
+          description:
+            startDate ?? endDate
+              ? "Não há chamados no período escolhido."
+              : "Este formulário ainda não tem chamados.",
+        })
+        return
+      }
+
+      const file = buildTicketsJsonFile({ form: { id: formId, title: formTitle }, startDate, endDate, tickets })
+      downloadTextFile(JSON.stringify(file, null, 2), sanitizeJsonFilename(`${formTitle}-chamados`), JSON_MIME)
+      toast({
+        title: "JSON gerado",
+        description: `${tickets.length} chamado(s) exportado(s).`,
+      })
+      setOpen(false)
+    } catch (error) {
+      toast({
+        title: "Não foi possível exportar",
+        description: error instanceof Error ? error.message : "Tente novamente em instantes.",
+        variant: "destructive",
+      })
+    }
+  }
 
   const handleExport = () => {
     if (selectedIds.size === 0) {
@@ -130,6 +230,11 @@ export function FormResponsesExportDialog({ formId, formTitle, fields }: FormRes
       return
     }
 
+    if (format === "json") {
+      void exportJson()
+      return
+    }
+
     const mutation = groupByUser ? exportByUserMutation : exportMutation
     mutation.mutate({
       formId,
@@ -139,51 +244,78 @@ export function FormResponsesExportDialog({ formId, formTitle, fields }: FormRes
     })
   }
 
-  if (exportableFields.length === 0) {
+  if (fields.length === 0) {
     return null
   }
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
         <Button type="button" variant="outline" size="sm" className="gap-2">
           <Download className="h-4 w-4" />
-          Exportar planilha
+          Exportar chamados
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-h-[90vh] max-w-lg overflow-hidden sm:max-w-lg">
+      <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>Exportar respostas (XLSX)</DialogTitle>
+          <DialogTitle>Exportar chamados</DialogTitle>
           <DialogDescription>
-            Escolha o período (opcional) e os campos do formulário &quot;{formTitle}&quot;. Sempre incluímos número,
-            data, status e dados do respondente.
+            Escolha o formato, o período (opcional) e os campos do formulário &quot;{formTitle}&quot;. Sempre incluímos
+            número, data, status e dados do respondente.
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4 py-2">
-          <DateRangePicker
-            startDate={startDate}
-            endDate={endDate}
-            onStartDateChange={setStartDate}
-            onEndDateChange={setEndDate}
-          />
-
-          <div className="flex items-start space-x-2.5 rounded-xl border border-border/70 bg-muted/30 p-3">
-            <Checkbox
-              id="export-group-by-user"
-              checked={groupByUser}
-              onCheckedChange={(checked) => setGroupByUser(checked === true)}
-              className="mt-0.5"
-            />
-            <div className="grid gap-1 leading-none cursor-pointer" onClick={() => setGroupByUser((v) => !v)}>
-              <Label htmlFor="export-group-by-user" className="text-xs font-semibold cursor-pointer">
-                Organizar planilha por usuário
-              </Label>
-              <p className="text-[11px] text-muted-foreground">
-                Agrupa as respostas por solicitante e inclui a contagem total de envios de cada um no período.
-              </p>
-            </div>
+          <div className="space-y-2">
+            <Label htmlFor="export-format">Formato</Label>
+            <Select
+              value={format}
+              onValueChange={(value) => changeFormat(value as ExportFormat)}
+              disabled={isPending}
+            >
+              <SelectTrigger id="export-format">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="xlsx" disabled={!hasSpreadsheetFields}>
+                  Planilha (XLSX)
+                </SelectItem>
+                <SelectItem value="json">JSON</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
+
+          <div className="space-y-2">
+            <DateRangePicker
+              startDate={startDate}
+              endDate={endDate}
+              onStartDateChange={setStartDate}
+              onEndDateChange={setEndDate}
+            />
+            <p className="text-xs text-muted-foreground">
+              {format === "json"
+                ? "Sem período, saem todos os chamados do formulário."
+                : "Sem período, saem todos os chamados do formulário, até o limite de linhas da planilha."}
+            </p>
+          </div>
+
+          {format === "xlsx" ? (
+            <ExportOption
+              id="export-group-by-user"
+              label="Organizar planilha por usuário"
+              description="Agrupa as respostas por solicitante e inclui a contagem total de envios de cada um no período."
+              checked={groupByUser}
+              onCheckedChange={setGroupByUser}
+            />
+          ) : (
+            <ExportOption
+              id="export-include-chat"
+              label="Incluir conversa dos chamados"
+              description="Leva junto as mensagens trocadas em cada chamado."
+              checked={includeChat}
+              onCheckedChange={setIncludeChat}
+            />
+          )}
 
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -197,7 +329,7 @@ export function FormResponsesExportDialog({ formId, formTitle, fields }: FormRes
                 </Button>
               </div>
             </div>
-            {fields.some((f) => f.type === "file") && (
+            {format === "xlsx" && fields.some((f) => f.type === "file") && (
               <p className="text-xs text-muted-foreground">
                 Campos de arquivo não entram na planilha; abra o detalhe de cada resposta para ver anexos.
               </p>
@@ -223,19 +355,21 @@ export function FormResponsesExportDialog({ formId, formTitle, fields }: FormRes
         </div>
 
         <DialogFooter className="gap-2 sm:gap-0">
-          <Button type="button" variant="outline" onClick={() => setOpen(false)}>
+          <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
             Cancelar
           </Button>
           <Button type="button" onClick={handleExport} disabled={isPending || selectedIds.size === 0}>
             {isPending ? (
               <>
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                Gerando…
+                <span aria-live="polite">
+                  Gerando…{collectedCount ? ` ${collectedCount} chamados` : null}
+                </span>
               </>
             ) : (
               <>
                 <Download className="mr-2 h-4 w-4" />
-                Baixar XLSX
+                {format === "json" ? "Baixar JSON" : "Baixar XLSX"}
               </>
             )}
           </Button>
