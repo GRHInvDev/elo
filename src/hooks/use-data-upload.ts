@@ -2,6 +2,7 @@
 
 import { useState, useCallback } from "react";
 import { api } from "@/trpc/react";
+import { prepareFileForUpload } from "@/lib/upload-file-preparation";
 
 export interface UploadedFileResult {
   id: string;
@@ -38,7 +39,6 @@ export function useDataUpload(options: UseDataUploadOptions = {}) {
   const [progress, setProgress] = useState(0);
 
   const uploadMutation = api.file.upload.useMutation();
-  const uploadMultipleMutation = api.file.uploadMultiple.useMutation();
 
   const readFileAsDataUrl = useCallback((file: File): Promise<string> => {
     return new Promise((resolve, reject) => {
@@ -56,6 +56,8 @@ export function useDataUpload(options: UseDataUploadOptions = {}) {
       setIsUploading(true);
       setProgress(10);
 
+      const uploadedResults: UploadedFileResult[] = [];
+
       try {
         if (files[0]) {
           onUploadBegin?.(files[0].name);
@@ -69,13 +71,18 @@ export function useDataUpload(options: UseDataUploadOptions = {}) {
 
         setProgress(30);
 
-        if (files.length === 1 && files[0]) {
-          const file = files[0];
-          const base64Data = await readFileAsDataUrl(file);
-          setProgress(60);
+        // Prepara tudo antes de enviar: um arquivo inválido não deixa envios pela metade.
+        // Em sequência, para não decodificar várias fotos grandes ao mesmo tempo na memória.
+        const preparedFiles: File[] = [];
+        for (const file of files) {
+          preparedFiles.push(await prepareFileForUpload(file));
+        }
 
+        // Uma requisição por vez: juntas, elas voltariam a estourar o limite da Vercel
+        // (o cliente tRPC agrupa chamadas simultâneas em um único corpo).
+        for (const [index, file] of preparedFiles.entries()) {
           const result = await uploadMutation.mutateAsync({
-            base64Data,
+            base64Data: await readFileAsDataUrl(file),
             fileName: file.name,
             mimeType: file.type || "application/octet-stream",
             entityType,
@@ -83,8 +90,7 @@ export function useDataUpload(options: UseDataUploadOptions = {}) {
             entityField,
           });
 
-          setProgress(100);
-          const uploadedResult: UploadedFileResult = {
+          uploadedResults.push({
             id: result.id,
             url: result.url,
             ufsUrl: result.url,
@@ -92,45 +98,13 @@ export function useDataUpload(options: UseDataUploadOptions = {}) {
             fileSize: result.fileSize,
             mimeType: result.mimeType,
             fileHash: result.fileHash,
-          };
-
-          onClientUploadComplete?.([uploadedResult]);
-          setIsUploading(false);
-          return [uploadedResult];
-        } else {
-          // Upload múltiplo
-          const filesData = await Promise.all(
-            files.map(async (file) => ({
-              base64Data: await readFileAsDataUrl(file),
-              fileName: file.name,
-              mimeType: file.type || "application/octet-stream",
-            }))
-          );
-
-          setProgress(60);
-
-          const results = await uploadMultipleMutation.mutateAsync({
-            files: filesData,
-            entityType,
-            entityId,
           });
-
-          setProgress(100);
-
-          const uploadedResults: UploadedFileResult[] = results.map((r) => ({
-            id: r.id,
-            url: r.url,
-            ufsUrl: r.url,
-            fileName: r.fileName ?? "arquivo",
-            fileSize: r.fileSize,
-            mimeType: r.mimeType,
-            fileHash: r.fileHash,
-          }));
-
-          onClientUploadComplete?.(uploadedResults);
-          setIsUploading(false);
-          return uploadedResults;
+          setProgress(30 + Math.round(((index + 1) / preparedFiles.length) * 70));
         }
+
+        onClientUploadComplete?.(uploadedResults);
+        setIsUploading(false);
+        return uploadedResults;
       } catch (err: unknown) {
         setIsUploading(false);
         setProgress(0);
@@ -141,6 +115,10 @@ export function useDataUpload(options: UseDataUploadOptions = {}) {
           error = new Error(String(err.message));
         } else {
           error = new Error("Erro durante o upload");
+        }
+        // Mantém no formulário o que já foi salvo antes da falha.
+        if (uploadedResults.length > 0 && uploadedResults.length < files.length) {
+          onClientUploadComplete?.(uploadedResults);
         }
         onUploadError?.(error);
         throw error;
@@ -156,7 +134,6 @@ export function useDataUpload(options: UseDataUploadOptions = {}) {
       onUploadBegin,
       readFileAsDataUrl,
       uploadMutation,
-      uploadMultipleMutation,
     ]
   );
 
